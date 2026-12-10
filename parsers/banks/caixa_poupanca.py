@@ -1,0 +1,102 @@
+"""
+parsers/banks/caixa_poupanca.py
+Leitor do Extrato de Poupança da Caixa Econômica Federal (vai em Aplicação).
+"""
+
+import re
+from decimal import Decimal
+
+from core.account_key import normalize_account_keys
+from core.models import RegistroBanco
+from parsers.banks.base import BaseBankParser, extract_money_tokens, normalize_pdf_text
+
+_RE_SALDO_DIA = re.compile(r"\bSALDO\s+DIA\b", re.IGNORECASE)
+_RE_REM_BASICA = re.compile(r"\bREM\s+BASICA\b", re.IGNORECASE)
+_RE_CRED_JUROS = re.compile(r"\bCRED\s+JUROS\b", re.IGNORECASE)
+
+
+def _extrair_agencia_conta_caixa_poupanca(text: str) -> tuple[str, str]:
+    """Extrai Agência e Conta do cabeçalho da Poupança Caixa."""
+    ag_match = re.search(r"\bAG\s*[:\-]?\s*(\d{3,5})\b", text, re.IGNORECASE)
+    cc_match = re.search(
+        r"\bCONTA\s*[:\-]?\s*(\d[\d\s\-]{4,18}\d)\b", text, re.IGNORECASE
+    )
+
+    agencia = ag_match.group(1).strip() if ag_match else ""
+    conta_bruta = cc_match.group(1).strip() if cc_match else ""
+
+    # Transforma '000574174728 7' em '000574174728-7' quando houver DV separado por espaço
+    conta_orig = re.sub(r"\s+(\d)$", r"-\1", re.sub(r"\s+", " ", conta_bruta))
+    return agencia, conta_orig
+
+
+def _extrair_saldo_dia_final(lines: list[str], filename: str) -> Decimal:
+    """Retorna o valor da coluna SALDO na última linha contendo 'SALDO DIA'."""
+    linhas_saldo_dia = [line for line in lines if _RE_SALDO_DIA.search(line)]
+    if not linhas_saldo_dia:
+        raise ValueError(
+            f"Nenhuma linha 'SALDO DIA' encontrada na poupança da Caixa em '{filename}'."
+        )
+
+    valores = extract_money_tokens(linhas_saldo_dia[-1])
+    if not valores:
+        raise ValueError(
+            f"Valor de saldo não encontrado na última linha 'SALDO DIA' em '{filename}'."
+        )
+
+    # Na linha de SALDO DIA, o último token monetário corresponde à coluna SALDO
+    return valores[-1]
+
+
+def _somar_rendimentos_poupanca_caixa(lines: list[str]) -> tuple[Decimal, int]:
+    """Soma linha a linha os rendimentos de 'REM BASICA' e 'CRED JUROS'."""
+    total_rendimento = Decimal("0.00")
+    qtd_linhas = 0
+
+    for line in lines:
+        if _RE_REM_BASICA.search(line) or _RE_CRED_JUROS.search(line):
+            valores = extract_money_tokens(line)
+            if valores:
+                total_rendimento += valores[-1]
+                qtd_linhas += 1
+
+    return total_rendimento, qtd_linhas
+
+
+class CaixaPoupancaParser(BaseBankParser):
+    def can_parse(self, text: str) -> bool:
+        norm = normalize_pdf_text(text)
+        eh_caixa = "CAIXA" in norm or "PRODUTO: 0145" in norm or "PRODUTO 0145" in norm
+        eh_poupanca_caixa = (
+            "SALDO DIA" in norm
+            or "REM BASICA" in norm
+            or "CRED JUROS" in norm
+        )
+        return eh_caixa and eh_poupanca_caixa
+
+    def parse(self, text: str, filename: str) -> list[RegistroBanco]:
+        agencia, conta_orig = _extrair_agencia_conta_caixa_poupanca(text)
+        chave_7d, chave_7d_sem_dv = normalize_account_keys(conta_orig)
+
+        lines = text.splitlines()
+        saldo_aplic = _extrair_saldo_dia_final(lines, filename)
+        rendimento_total, qtd_linhas_rend = _somar_rendimentos_poupanca_caixa(lines)
+
+        observacoes = [
+            f"Poupança Caixa classificada em Aplicação; {qtd_linhas_rend} linha(s) de rendimento somadas."
+        ]
+
+        return [
+            RegistroBanco(
+                fonte_arquivo=filename,
+                banco="CAIXA",
+                tipo_conta="APLICACAO",
+                agencia=agencia,
+                conta_original=conta_orig,
+                chave_7d=chave_7d,
+                chave_7d_sem_dv=chave_7d_sem_dv,
+                saldo_aplic=saldo_aplic,
+                rendimento=rendimento_total,
+                observacoes_auditoria=observacoes,
+            )
+        ]
