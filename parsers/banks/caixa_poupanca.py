@@ -25,7 +25,6 @@ def _extrair_agencia_conta_caixa_poupanca(text: str) -> tuple[str, str]:
     agencia = ag_match.group(1).strip() if ag_match else ""
     conta_bruta = cc_match.group(1).strip() if cc_match else ""
 
-    # Transforma '000574174728 7' em '000574174728-7' quando houver DV separado por espaço
     conta_orig = re.sub(r"\s+(\d)$", r"-\1", re.sub(r"\s+", " ", conta_bruta))
     return agencia, conta_orig
 
@@ -44,20 +43,34 @@ def _extrair_saldo_dia_final(lines: list[str], filename: str) -> Decimal:
             f"Valor de saldo não encontrado na última linha 'SALDO DIA' em '{filename}'."
         )
 
-    # Na linha de SALDO DIA, o último token monetário corresponde à coluna SALDO
     return valores[-1]
 
 
+def _extrair_valor_coluna_rendimento(line: str) -> Decimal | None:
+    """
+    Extrai o valor da coluna VALOR (e não a coluna SALDO final) em linhas de rendimento.
+    Rendimentos são sempre créditos ('C').
+    """
+    valores = extract_money_tokens(line)
+    if not valores:
+        return None
+
+    # Se houver SALDO colado/junto na linha (ex: '... 6.952,450 17.496.473,380'),
+    # o penúltimo token corresponde à coluna VALOR e o último à coluna SALDO.
+    valor_rend = valores[-2] if len(valores) >= 2 else valores[0]
+    return abs(valor_rend)
+
+
 def _somar_rendimentos_poupanca_caixa(lines: list[str]) -> tuple[Decimal, int]:
-    """Soma linha a linha os rendimentos de 'REM BASICA' e 'CRED JUROS'."""
+    """Soma linha a linha os créditos de 'REM BASICA' e 'CRED JUROS'."""
     total_rendimento = Decimal("0.00")
     qtd_linhas = 0
 
     for line in lines:
         if _RE_REM_BASICA.search(line) or _RE_CRED_JUROS.search(line):
-            valores = extract_money_tokens(line)
-            if valores:
-                total_rendimento += valores[-1]
+            valor_rend = _extrair_valor_coluna_rendimento(line)
+            if valor_rend is not None:
+                total_rendimento += valor_rend
                 qtd_linhas += 1
 
     return total_rendimento, qtd_linhas
@@ -83,7 +96,7 @@ class CaixaPoupancaParser(BaseBankParser):
         rendimento_total, qtd_linhas_rend = _somar_rendimentos_poupanca_caixa(lines)
 
         observacoes = [
-            f"Poupança Caixa classificada em Aplicação; {qtd_linhas_rend} linha(s) de rendimento somadas."
+            f"Poupança Caixa classificada em Aplicação; {qtd_linhas_rend} linha(s) de rendimento (créditos) somadas."
         ]
 
         return [
