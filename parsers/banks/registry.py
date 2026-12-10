@@ -18,6 +18,7 @@ from parsers.banks.bb_poupanca import BBPoupancaParser
 from parsers.banks.bradesco_corrente import BradescoCorrenteParser
 from parsers.banks.caixa_fundo import CaixaFundoParser
 from parsers.banks.caixa_govconta import CaixaGovContaParser
+from parsers.banks.caixa_poupanca import CaixaPoupancaParser
 
 
 def get_default_parsers() -> list[BaseBankParser]:
@@ -26,6 +27,7 @@ def get_default_parsers() -> list[BaseBankParser]:
         BBCorrenteParser(),
         BBFundoParser(),
         BBPoupancaParser(),
+        CaixaPoupancaParser(),
         CaixaGovContaParser(),
         CaixaFundoParser(),
         BradescoCorrenteParser(),
@@ -49,7 +51,7 @@ def _fallback_parse_by_hint(
     aproveitando o Banco e o Tipo (CC ou INV) já apontados pelo usuário na tela.
     """
     ag_match = re.search(r"Ag[êe]ncia\s*[:\|]?\s*([\d\-]+)", text, re.IGNORECASE)
-    cc_match = re.search(r"Conta(?:\s+corrente)?\s*[:\|]?\s*([\d\.\-\/X]+)", text, re.IGNORECASE)
+    cc_match = re.search(r"Conta(?:\s+corrente)?\s*[:\|]?\s*([ \d\.\-\/X]+)", text, re.IGNORECASE)
 
     agencia = ag_match.group(1).strip() if ag_match else ""
     conta_orig = cc_match.group(1).strip() if cc_match else ""
