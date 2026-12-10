@@ -8,11 +8,27 @@ from decimal import Decimal
 
 from core.account_key import normalize_account_keys
 from core.models import RegistroBanco
+from core.money import parse_brl_decimal
 from parsers.banks.base import BaseBankParser, extract_money_tokens, normalize_pdf_text
 
 _RE_SALDO_DIA = re.compile(r"\bSALDO\s+DIA\b", re.IGNORECASE)
 _RE_REM_BASICA = re.compile(r"\bREM\s+BASICA\b", re.IGNORECASE)
 _RE_CRED_JUROS = re.compile(r"\bCRED\s+JUROS\b", re.IGNORECASE)
+# Captura valores com 2 ou 3 casas decimais (ex.: 6.952,450 | 26.754,390 | 17.523.227,77C)
+_RE_VALOR_3DEC = re.compile(
+    r"\b\d{1,3}(?:\.\d{3})*,\d{2,3}\s*[CD]?\b|\b\d+,\d{2,3}\s*[CD]?\b",
+    re.IGNORECASE,
+)
+
+
+def _normalizar_3_decimais_para_brl(token: str) -> Decimal:
+    """
+    Converte tokens como '6.952,450' ou '26.754,390C' em Decimal com 2 casas (6952.45).
+    """
+    limpo = token.strip()
+    # Se terminar com vírgula + 3 dígitos (ex: ,450), remove o zero extra à direita
+    limpo = re.sub(r"(,\d{2})\d(\s*[CD]?)$", r"\1\2", limpo, flags=re.IGNORECASE)
+    return abs(parse_brl_decimal(limpo))
 
 
 def _extrair_agencia_conta_caixa_poupanca(text: str) -> tuple[str, str]:
@@ -37,7 +53,12 @@ def _extrair_saldo_dia_final(lines: list[str], filename: str) -> Decimal:
             f"Nenhuma linha 'SALDO DIA' encontrada na poupança da Caixa em '{filename}'."
         )
 
-    valores = extract_money_tokens(linhas_saldo_dia[-1])
+    ultima_linha = linhas_saldo_dia[-1]
+    tokens_3dec = _RE_VALOR_3DEC.findall(ultima_linha)
+    if tokens_3dec:
+        return _normalizar_3_decimais_para_brl(tokens_3dec[-1])
+
+    valores = extract_money_tokens(ultima_linha)
     if not valores:
         raise ValueError(
             f"Valor de saldo não encontrado na última linha 'SALDO DIA' em '{filename}'."
@@ -46,32 +67,31 @@ def _extrair_saldo_dia_final(lines: list[str], filename: str) -> Decimal:
     return valores[-1]
 
 
-def _extrair_valor_coluna_rendimento(line: str) -> Decimal | None:
-    """
-    Extrai o valor da coluna VALOR (e não a coluna SALDO final) em linhas de rendimento.
-    Rendimentos são sempre créditos ('C').
-    """
-    valores = extract_money_tokens(line)
-    if not valores:
-        return None
-
-    # Se houver SALDO colado/junto na linha (ex: '... 6.952,450 17.496.473,380'),
-    # o penúltimo token corresponde à coluna VALOR e o último à coluna SALDO.
-    valor_rend = valores[-2] if len(valores) >= 2 else valores[0]
-    return abs(valor_rend)
-
-
 def _somar_rendimentos_poupanca_caixa(lines: list[str]) -> tuple[Decimal, int]:
-    """Soma linha a linha os créditos de 'REM BASICA' e 'CRED JUROS'."""
+    """
+    Soma linha a linha os créditos de 'REM BASICA' e 'CRED JUROS'.
+    Na linha de lançamento, após a taxa (5 casas decimais), o primeiro valor
+    com 2/3 casas decimais é o VALOR do rendimento e o seguinte é o SALDO.
+    """
     total_rendimento = Decimal("0.00")
     qtd_linhas = 0
 
-    for line in lines:
+    for idx, line in enumerate(lines):
         if _RE_REM_BASICA.search(line) or _RE_CRED_JUROS.search(line):
-            valor_rend = _extrair_valor_coluna_rendimento(line)
-            if valor_rend is not None:
-                total_rendimento += valor_rend
+            # Junta com a próxima linha caso o valor tenha ficado quebrado na linha de baixo
+            bloco = line
+            if not _RE_VALOR_3DEC.search(line) and idx + 1 < len(lines):
+                bloco = f"{line} {lines[idx + 1]}"
+
+            tokens_3dec = _RE_VALOR_3DEC.findall(bloco)
+            if tokens_3dec:
+                total_rendimento += _normalizar_3_decimais_para_brl(tokens_3dec[0])
                 qtd_linhas += 1
+            else:
+                valores = extract_money_tokens(bloco)
+                if valores:
+                    total_rendimento += abs(valores[0])
+                    qtd_linhas += 1
 
     return total_rendimento, qtd_linhas
 
