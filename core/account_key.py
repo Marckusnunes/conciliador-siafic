@@ -21,6 +21,17 @@ CODIGOS_BANCO: dict[str, str] = {
 }
 
 
+def _limpar_digitos_com_dv_x(texto: str) -> str:
+    """
+    Mantém os dígitos da conta e converte dígito verificador 'X' (ou 'P') final em '0'
+    para preservar a contagem de casas e permitir o pareamento exato via chave sem DV.
+    """
+    limpo = re.sub(r"[^0-9XP]", "", texto.upper())
+    if limpo.endswith(("X", "P")):
+        limpo = limpo[:-1] + "0"
+    return re.sub(r"\D", "", limpo)
+
+
 def _extrair_bloco_conta(raw_account: str) -> str:
     """Isola a parte do número da conta de textos compostos (SIAFIC ou PDF)."""
     text = str(raw_account).strip().upper()
@@ -28,8 +39,12 @@ def _extrair_bloco_conta(raw_account: str) -> str:
     # Formato típico SIAFIC: '001 - 2234 - 0000000088501 - DESCRICAO'
     if " - " in text:
         parts = [p.strip() for p in text.split(" - ")]
-        numeric_parts = [re.sub(r"\D", "", p) for p in parts if re.fullmatch(r"[\d\s\.]+", p)]
-        if len(numeric_parts) >= 3:
+        numeric_parts = [
+            _limpar_digitos_com_dv_x(p)
+            for p in parts
+            if re.fullmatch(r"[\d\s\.\-XP]+", p)
+        ]
+        if len(numeric_parts) >= 3 and numeric_parts[2]:
             return numeric_parts[2]
         long_numeric = [p for p in numeric_parts if len(p) > 4]
         if long_numeric:
@@ -37,7 +52,7 @@ def _extrair_bloco_conta(raw_account: str) -> str:
 
     # Conta contábil longa com pontos (> 12 chars)
     if len(text) > 12 and "." in text:
-        blocks = [re.sub(r"\D", "", part) for part in text.split(".")]
+        blocks = [_limpar_digitos_com_dv_x(part) for part in text.split(".")]
         valid_blocks = [b for b in blocks if len(b) > 4]
         if valid_blocks:
             return max(valid_blocks, key=len)
@@ -46,14 +61,14 @@ def _extrair_bloco_conta(raw_account: str) -> str:
     if "/" in text:
         text = text.split("/")[-1]
 
-    return re.sub(r"\D", "", text)
+    return _limpar_digitos_com_dv_x(text)
 
 
 def normalize_account_keys(raw_account: str) -> Tuple[str, str]:
     """
     Transforma qualquer formato de conta em duas chaves padronizadas:
-      1. chave_7d: últimos 7 dígitos numéricos (preenchidos com zeros à esquerda)
-      2. chave_7d_sem_dv: últimos 7 dígitos ignorando o último dígito verificador (DV)
+      1. chave_7d: últimos 7 dígitos (com DV; 'X' final convertido em '0')
+      2. chave_7d_sem_dv: últimos 7 dígitos ignorando o dígito verificador (DV)
     """
     if not raw_account:
         return "", ""
@@ -87,13 +102,13 @@ def format_banco_agencia_conta_siafic(raw_account: str, chave_7d: str) -> str:
         return ""
 
     text = str(raw_account or "").strip().upper()
-    m_hifen = re.match(r"^\s*(\d{1,4})\s*-\s*(\d{1,6}(?:-[\dX])?)\s*-\s*([\d\.]+)", text)
+    m_hifen = re.match(r"^\s*(\d{1,4})\s*-\s*(\d{1,6}(?:-[\dX])?)\s*-\s*([\d\.XP]+)", text)
     if m_hifen:
         banco = m_hifen.group(1).zfill(3)
         agencia = _normalizar_agencia(m_hifen.group(2))
         return f"{banco}-{agencia}-{conta_final}"
 
-    m_ponto = re.match(r"^\s*(\d{1,4})\.\s*(\d{1,6})\.\s*(\d+)", text)
+    m_ponto = re.match(r"^\s*(\d{1,4})\.\s*(\d{1,6})\.\s*([\dXP]+)", text)
     if m_ponto:
         banco = m_ponto.group(1).zfill(3)
         agencia = _normalizar_agencia(m_ponto.group(2))
